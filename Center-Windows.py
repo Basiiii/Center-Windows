@@ -253,6 +253,14 @@ def window_event_loop():
     user32.DispatchMessageW(ctypes.byref(msg))
 
 
+def is_borderless(hwnd):
+  """True if the window has neither a title bar nor a resizable border."""
+  style = user32.GetWindowLongW(wintypes.HWND(hwnd), -16)  # GWL_STYLE
+  has_title_bar = style & 0x00C00000 == 0x00C00000  # WS_CAPTION
+  has_resize_border = bool(style & 0x00040000)  # WS_THICKFRAME
+  return not has_title_bar and not has_resize_border
+
+
 def get_window_title_from_hwnd(hwnd):
   """
   Retrieves the title of the window associated with a given window handle (HWND).
@@ -313,7 +321,8 @@ def center_window(window):
   if window_width <= 0 or window_height <= 0:
       return
 
-  if window.isMaximized:
+  # Checked after the wait above, since some apps change style while opening
+  if window.isMaximized or is_borderless(window._hWnd):
       return
 
   monitor_left, monitor_top, monitor_width, monitor_height = get_monitor_work_area(window._hWnd)
