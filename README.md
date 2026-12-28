@@ -10,6 +10,9 @@ Feel free to donate to me [here](https://www.paypal.com/paypalme/basigraphics):
 
 - **Automatic Window Centering**: Centers newly opened windows on the screen.
 - **System Tray Icon**: Includes a system tray icon for easy control and status indication.
+# About this fork:
+- **Implemented blacklist**: Right click on the tray and choose `Edit blacklist` to feed a list of executable names that must NOT be resized.
+- **Ignore borderless windows**: windows without both draggable borders and a titlebar will not be centered. 
 
 ## Installation
 
