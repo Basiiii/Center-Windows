@@ -14,6 +14,9 @@ from infi.systray import SysTrayIcon
 SCREEN_WIDTH, SCREEN_HEIGHT = pyautogui.size()  # Screen dimensions
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "center_windows_config.json")
 
+# One program per line. Kept in AppData so it can be edited without admin rights.
+BLACKLIST_PATH = os.path.join(os.getenv("APPDATA") or os.path.expanduser("~"), "Center-Windows", "blacklist.txt")
+
 # Global Variables
 running = True  # Controls the main loop execution
 quit_event = threading.Event()  # Signals application exit
@@ -149,6 +152,58 @@ def get_monitor_work_area(hwnd):
   return left, top, width, height
 
 
+def ensure_blacklist():
+  if os.path.exists(BLACKLIST_PATH):
+    return
+  os.makedirs(os.path.dirname(BLACKLIST_PATH), exist_ok=True)
+  with open(BLACKLIST_PATH, "w", encoding="utf-8") as f:
+    f.write("# Programs that should NOT be centered, one per line.\n"
+            "# Use the name from Task Manager's Details tab, for example:\n"
+            "# notepad.exe\n"
+            "# Save the file and it applies to the next window. No restart needed.\n")
+
+
+def load_blacklist():
+  try:
+    with open(BLACKLIST_PATH, "r", encoding="utf-8-sig") as f:
+      names = set()
+      for line in f:
+        name = line.strip().strip('"').lower()
+        if not name or name.startswith("#"):
+          continue
+        name = os.path.basename(name)  # full paths work too
+        if not name.endswith(".exe"):
+          name += ".exe"
+        names.add(name)
+      return names
+  except (OSError, UnicodeError):
+    return set()
+
+
+def get_process_name(hwnd):
+  """Returns the lowercase exe name owning a window, or "" if unavailable."""
+  pid = wintypes.DWORD()
+  user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+  kernel32 = ctypes.WinDLL("kernel32")
+  kernel32.OpenProcess.restype = wintypes.HANDLE
+  handle = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+  if not handle:
+    return ""
+  try:
+    path = ctypes.create_unicode_buffer(32768)
+    size = wintypes.DWORD(len(path))
+    if not kernel32.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, path, ctypes.byref(size)):
+      return ""
+    return os.path.basename(path.value).lower()
+  finally:
+    kernel32.CloseHandle(wintypes.HANDLE(handle))
+
+
+def open_blacklist(sysTrayIcon=None):
+  ensure_blacklist()
+  os.startfile(BLACKLIST_PATH)
+
+
 def handle_win_event(hWinEventHook, event, hwnd, idObject, idChild, dwEventThread, dwmsEventTime):
   global existing_hwnds
   if not hwnd:
@@ -164,6 +219,9 @@ def handle_win_event(hWinEventHook, event, hwnd, idObject, idChild, dwEventThrea
       existing_hwnds.add(hwnd_int)
       return
     print(window_title)
+    if get_process_name(hwnd_int) in load_blacklist():
+      existing_hwnds.add(hwnd_int)
+      return
     target_window = None
     for w in gw.getAllWindows():
       if w._hWnd == hwnd_int:
@@ -345,6 +403,7 @@ def initialize_sys_tray_and_monitoring():
 
   menu_options = (
                   ('Centering mode', None, centering_menu),
+                  ('Edit blacklist', None, open_blacklist),
                   ('Github Repo', None, open_github),
                   ('Donate', None, open_donation))
   sysTrayIcon = SysTrayIcon("icon.ico", current_hover, menu_options=menu_options, on_quit=on_quit_callback, default_menu_index=1)
