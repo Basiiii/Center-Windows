@@ -6,16 +6,19 @@ import pyautogui
 import threading
 import os
 import json
+import shutil
+import subprocess
 import pkg_resources  # Ensures pkg_resources is bundled for infi.systray when frozen
 from ctypes import wintypes
 from infi.systray import SysTrayIcon
 
 # Constants
 SCREEN_WIDTH, SCREEN_HEIGHT = pyautogui.size()  # Screen dimensions
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), "center_windows_config.json")
+OLD_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "center_windows_config.json")
 
 # One program per line. Kept in AppData so it can be edited without admin rights.
 BLACKLIST_PATH = os.path.join(os.getenv("APPDATA") or os.path.expanduser("~"), "Center-Windows", "blacklist.txt")
+CONFIG_PATH = os.path.join(os.path.dirname(BLACKLIST_PATH), "center_windows_config.json")
 
 # Global Variables
 running = True  # Controls the main loop execution
@@ -43,45 +46,58 @@ hover_text = "Center-Windows"  # Text displayed when hovering over the system tr
 respect_taskbar = True
 
 
-def load_config():
-  global respect_taskbar, ignore_list
+def read_config():
+  """Returns the config as a dict, or None if the file exists but can't be parsed."""
   try:
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+    with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
       data = json.load(f)
+    return data if isinstance(data, dict) else None
+  except FileNotFoundError:
+    return {}
+  except (OSError, ValueError):
+    return None
 
-    value = data.get("respect_taskbar")
-    if isinstance(value, bool):
-      respect_taskbar = value
 
-    extra_titles = data.get("extra_ignore_titles")
-    if isinstance(extra_titles, list):
-      for title in extra_titles:
-        if isinstance(title, str) and title not in ignore_list:
-          ignore_list.append(title)
-  except Exception:
-    pass
+def write_config(data):
+  os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+  with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, ensure_ascii=False)
+
+
+def ensure_config():
+  if os.path.exists(CONFIG_PATH):
+    return
+  os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+  if os.path.exists(OLD_CONFIG_PATH):
+    shutil.copy(OLD_CONFIG_PATH, CONFIG_PATH)
+  else:
+    write_config({"respect_taskbar": respect_taskbar, "extra_ignore_titles": []})
+
+
+def load_config():
+  """Re-reads the config. An invalid file keeps the last good settings."""
+  global respect_taskbar, ignore_list
+  data = read_config()
+  if data is None:
+    return
+  value = data.get("respect_taskbar")
+  if isinstance(value, bool):
+    respect_taskbar = value
+  titles = data.get("extra_ignore_titles")
+  if not isinstance(titles, list):
+    titles = []
+  ignore_list = DEFAULT_IGNORE_TITLES + [t for t in titles if isinstance(t, str)]
 
 
 def save_config():
+  """Saves the centering mode without touching anything else in the file."""
   try:
-    data = {}
-    try:
-      with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        data = json.load(f) or {}
-    except Exception:
-      data = {}
-
+    data = read_config()
+    if data is None:  # don't overwrite a file the user still has to fix
+      return
     data["respect_taskbar"] = respect_taskbar
-
-    extra_titles = [
-      title for title in ignore_list
-      if title not in DEFAULT_IGNORE_TITLES
-    ]
-    data["extra_ignore_titles"] = extra_titles
-
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-      json.dump(data, f, indent=2)
-  except Exception:
+    write_config(data)
+  except OSError:
     pass
 
 user32 = ctypes.windll.user32
@@ -204,6 +220,11 @@ def open_blacklist(sysTrayIcon=None):
   os.startfile(BLACKLIST_PATH)
 
 
+def open_title_blacklist(sysTrayIcon=None):
+  ensure_config()
+  subprocess.Popen(["notepad.exe", CONFIG_PATH])
+
+
 def handle_win_event(hWinEventHook, event, hwnd, idObject, idChild, dwEventThread, dwmsEventTime):
   global existing_hwnds
   if not hwnd:
@@ -215,6 +236,7 @@ def handle_win_event(hWinEventHook, event, hwnd, idObject, idChild, dwEventThrea
     if hwnd_int in existing_hwnds:
       return
     window_title = get_window_title_from_hwnd(hwnd_int)
+    load_config()
     if not window_title or window_title in ignore_list:
       existing_hwnds.add(hwnd_int)
       return
@@ -278,10 +300,10 @@ def get_window_title_from_hwnd(hwnd):
   """
   try:
     # Get the window title
-    window_title = ctypes.create_string_buffer(512)
-    ctypes.windll.user32.GetWindowTextA(hwnd, window_title, len(window_title))
+    window_title = ctypes.create_unicode_buffer(512)
+    ctypes.windll.user32.GetWindowTextW(hwnd, window_title, len(window_title))
     
-    title_string = window_title.value.decode()
+    title_string = window_title.value
     return title_string
   except Exception as e:
     print(f"Error getting window title for HWND {hwnd}: {e}")
@@ -395,6 +417,7 @@ def initialize_sys_tray_and_monitoring():
   """
   global existing_hwnds, quit_event
   
+  ensure_config()
   load_config()
 
   # Initialize a set to keep track of existing window handles (HWNDs)
@@ -412,7 +435,8 @@ def initialize_sys_tray_and_monitoring():
 
   menu_options = (
                   ('Centering mode', None, centering_menu),
-                  ('Edit blacklist', None, open_blacklist),
+                  ('Edit executable blacklist', None, open_blacklist),
+                  ('Edit window title blacklist', None, open_title_blacklist),
                   ('Github Repo', None, open_github),
                   ('Donate', None, open_donation))
   sysTrayIcon = SysTrayIcon("icon.ico", current_hover, menu_options=menu_options, on_quit=on_quit_callback, default_menu_index=1)
