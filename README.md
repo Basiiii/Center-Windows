@@ -10,6 +10,11 @@ Feel free to donate to me [here](https://www.paypal.com/paypalme/basigraphics):
 
 - **Automatic Window Centering**: Centers newly opened windows on the screen.
 - **System Tray Icon**: Includes a system tray icon for easy control and status indication.
+- **Window title blacklist**: A window title can be blacklisted from being centered by adding it to the `"extra_ignore_titles"` array in the `center_windows_config.json` file, created in the `_internal` directory.
+# About this fork:
+- **Implemented executable blacklist**: Right click on the tray and choose `Edit executable blacklist` to feed a list of executable names that must NOT be resized. Lives in `%APPDATA%\Center-Windows\blacklist.txt`
+- **Easier window title blacklist**: As for the executable blacklist, you can right click on the tray, choose `Edit window title blacklist` and add the title to be ignored to the `"extra_ignore_titles"`array. Lives in `%APPDATA%\Center-Windows\center_windows_config.json` (moved from the previous location)
+- **Ignore borderless windows**: windows without both draggable borders and a titlebar will not be centered. 
 
 ## Installation
 

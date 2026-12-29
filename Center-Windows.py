@@ -6,13 +6,19 @@ import pyautogui
 import threading
 import os
 import json
+import shutil
+import subprocess
 import pkg_resources  # Ensures pkg_resources is bundled for infi.systray when frozen
 from ctypes import wintypes
 from infi.systray import SysTrayIcon
 
 # Constants
 SCREEN_WIDTH, SCREEN_HEIGHT = pyautogui.size()  # Screen dimensions
-CONFIG_PATH = os.path.join(os.path.dirname(__file__), "center_windows_config.json")
+OLD_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "center_windows_config.json")
+
+# One program per line. Kept in AppData so it can be edited without admin rights.
+BLACKLIST_PATH = os.path.join(os.getenv("APPDATA") or os.path.expanduser("~"), "Center-Windows", "blacklist.txt")
+CONFIG_PATH = os.path.join(os.path.dirname(BLACKLIST_PATH), "center_windows_config.json")
 
 # Global Variables
 running = True  # Controls the main loop execution
@@ -40,45 +46,58 @@ hover_text = "Center-Windows"  # Text displayed when hovering over the system tr
 respect_taskbar = True
 
 
-def load_config():
-  global respect_taskbar, ignore_list
+def read_config():
+  """Returns the config as a dict, or None if the file exists but can't be parsed."""
   try:
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+    with open(CONFIG_PATH, "r", encoding="utf-8-sig") as f:
       data = json.load(f)
+    return data if isinstance(data, dict) else None
+  except FileNotFoundError:
+    return {}
+  except (OSError, ValueError):
+    return None
 
-    value = data.get("respect_taskbar")
-    if isinstance(value, bool):
-      respect_taskbar = value
 
-    extra_titles = data.get("extra_ignore_titles")
-    if isinstance(extra_titles, list):
-      for title in extra_titles:
-        if isinstance(title, str) and title not in ignore_list:
-          ignore_list.append(title)
-  except Exception:
-    pass
+def write_config(data):
+  os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+  with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2, ensure_ascii=False)
+
+
+def ensure_config():
+  if os.path.exists(CONFIG_PATH):
+    return
+  os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+  if os.path.exists(OLD_CONFIG_PATH):
+    shutil.copy(OLD_CONFIG_PATH, CONFIG_PATH)
+  else:
+    write_config({"respect_taskbar": respect_taskbar, "extra_ignore_titles": []})
+
+
+def load_config():
+  """Re-reads the config. An invalid file keeps the last good settings."""
+  global respect_taskbar, ignore_list
+  data = read_config()
+  if data is None:
+    return
+  value = data.get("respect_taskbar")
+  if isinstance(value, bool):
+    respect_taskbar = value
+  titles = data.get("extra_ignore_titles")
+  if not isinstance(titles, list):
+    titles = []
+  ignore_list = DEFAULT_IGNORE_TITLES + [t for t in titles if isinstance(t, str)]
 
 
 def save_config():
+  """Saves the centering mode without touching anything else in the file."""
   try:
-    data = {}
-    try:
-      with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        data = json.load(f) or {}
-    except Exception:
-      data = {}
-
+    data = read_config()
+    if data is None:  # don't overwrite a file the user still has to fix
+      return
     data["respect_taskbar"] = respect_taskbar
-
-    extra_titles = [
-      title for title in ignore_list
-      if title not in DEFAULT_IGNORE_TITLES
-    ]
-    data["extra_ignore_titles"] = extra_titles
-
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-      json.dump(data, f, indent=2)
-  except Exception:
+    write_config(data)
+  except OSError:
     pass
 
 user32 = ctypes.windll.user32
@@ -149,6 +168,63 @@ def get_monitor_work_area(hwnd):
   return left, top, width, height
 
 
+def ensure_blacklist():
+  if os.path.exists(BLACKLIST_PATH):
+    return
+  os.makedirs(os.path.dirname(BLACKLIST_PATH), exist_ok=True)
+  with open(BLACKLIST_PATH, "w", encoding="utf-8") as f:
+    f.write("# Programs that should NOT be centered, one per line.\n"
+            "# Use the name from Task Manager's Details tab, for example:\n"
+            "# notepad.exe\n"
+            "# Save the file and it applies to the next window. No restart needed.\n")
+
+
+def load_blacklist():
+  try:
+    with open(BLACKLIST_PATH, "r", encoding="utf-8-sig") as f:
+      names = set()
+      for line in f:
+        name = line.strip().strip('"').lower()
+        if not name or name.startswith("#"):
+          continue
+        name = os.path.basename(name)  # full paths work too
+        if not name.endswith(".exe"):
+          name += ".exe"
+        names.add(name)
+      return names
+  except (OSError, UnicodeError):
+    return set()
+
+
+def get_process_name(hwnd):
+  """Returns the lowercase exe name owning a window, or "" if unavailable."""
+  pid = wintypes.DWORD()
+  user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+  kernel32 = ctypes.WinDLL("kernel32")
+  kernel32.OpenProcess.restype = wintypes.HANDLE
+  handle = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+  if not handle:
+    return ""
+  try:
+    path = ctypes.create_unicode_buffer(32768)
+    size = wintypes.DWORD(len(path))
+    if not kernel32.QueryFullProcessImageNameW(wintypes.HANDLE(handle), 0, path, ctypes.byref(size)):
+      return ""
+    return os.path.basename(path.value).lower()
+  finally:
+    kernel32.CloseHandle(wintypes.HANDLE(handle))
+
+
+def open_blacklist(sysTrayIcon=None):
+  ensure_blacklist()
+  os.startfile(BLACKLIST_PATH)
+
+
+def open_title_blacklist(sysTrayIcon=None):
+  ensure_config()
+  subprocess.Popen(["notepad.exe", CONFIG_PATH])
+
+
 def handle_win_event(hWinEventHook, event, hwnd, idObject, idChild, dwEventThread, dwmsEventTime):
   global existing_hwnds
   if not hwnd:
@@ -160,10 +236,14 @@ def handle_win_event(hWinEventHook, event, hwnd, idObject, idChild, dwEventThrea
     if hwnd_int in existing_hwnds:
       return
     window_title = get_window_title_from_hwnd(hwnd_int)
+    load_config()
     if not window_title or window_title in ignore_list:
       existing_hwnds.add(hwnd_int)
       return
     print(window_title)
+    if get_process_name(hwnd_int) in load_blacklist():
+      existing_hwnds.add(hwnd_int)
+      return
     target_window = None
     for w in gw.getAllWindows():
       if w._hWnd == hwnd_int:
@@ -195,6 +275,14 @@ def window_event_loop():
     user32.DispatchMessageW(ctypes.byref(msg))
 
 
+def is_borderless(hwnd):
+  """True if the window has neither a title bar nor a resizable border."""
+  style = user32.GetWindowLongW(wintypes.HWND(hwnd), -16)  # GWL_STYLE
+  has_title_bar = style & 0x00C00000 == 0x00C00000  # WS_CAPTION
+  has_resize_border = bool(style & 0x00040000)  # WS_THICKFRAME
+  return not has_title_bar and not has_resize_border
+
+
 def get_window_title_from_hwnd(hwnd):
   """
   Retrieves the title of the window associated with a given window handle (HWND).
@@ -212,10 +300,10 @@ def get_window_title_from_hwnd(hwnd):
   """
   try:
     # Get the window title
-    window_title = ctypes.create_string_buffer(512)
-    ctypes.windll.user32.GetWindowTextA(hwnd, window_title, len(window_title))
+    window_title = ctypes.create_unicode_buffer(512)
+    ctypes.windll.user32.GetWindowTextW(hwnd, window_title, len(window_title))
     
-    title_string = window_title.value.decode()
+    title_string = window_title.value
     return title_string
   except Exception as e:
     print(f"Error getting window title for HWND {hwnd}: {e}")
@@ -255,7 +343,8 @@ def center_window(window):
   if window_width <= 0 or window_height <= 0:
       return
 
-  if window.isMaximized:
+  # Checked after the wait above, since some apps change style while opening
+  if window.isMaximized or is_borderless(window._hWnd):
       return
 
   monitor_left, monitor_top, monitor_width, monitor_height = get_monitor_work_area(window._hWnd)
@@ -328,6 +417,7 @@ def initialize_sys_tray_and_monitoring():
   """
   global existing_hwnds, quit_event
   
+  ensure_config()
   load_config()
 
   # Initialize a set to keep track of existing window handles (HWNDs)
@@ -345,6 +435,8 @@ def initialize_sys_tray_and_monitoring():
 
   menu_options = (
                   ('Centering mode', None, centering_menu),
+                  ('Edit executable blacklist', None, open_blacklist),
+                  ('Edit window title blacklist', None, open_title_blacklist),
                   ('Github Repo', None, open_github),
                   ('Donate', None, open_donation))
   sysTrayIcon = SysTrayIcon("icon.ico", current_hover, menu_options=menu_options, on_quit=on_quit_callback, default_menu_index=1)
