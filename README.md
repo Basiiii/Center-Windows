@@ -1,6 +1,8 @@
-# Center-Windows
+# Center-Windows_blacklisted
 
 **Center-Windows** is a lightweight background utility for Windows that automatically centers new windows on the screen. This feature is commonly found in Linux environments but is often unavailable or requires paid software on Windows. Center-Windows aims to solve this problem by providing an easy-to-use, free alternative.
+
+(Check out my rust reimplementation for reduced memory footprint and single-exe portability)[https://github.com/red9350/Center-Windows_rust]
 
 Feel free to donate to me [here](https://www.paypal.com/paypalme/basigraphics):
 
